@@ -1,0 +1,270 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{times}
+\usepackage[numbers]{natbib}
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+
+\title{Failure-Driven Adaptation of Discrete Action Primitives for Robot Manipulation (FADAP)}
+\author{
+  \IEEEauthorblockN{%
+    \textbf{Hyunwoo Jae}\textsuperscript{*}\qquad
+    \textbf{Jeongmoo Yoo}\textsuperscript{*} \\[0.25em]}
+  \IEEEauthorblockA{%
+    University of Maryland, College Park\\[0.25em]
+    {\footnotesize
+      \textsuperscript{*}Equal contribution\quad
+      \href{https://github.com/DexterJae/FADAP}{%
+        \texttt{github.com/DexterJae/FADAP}}}}
+}
+\hypersetup{
+  pdftitle={Failure-Driven Adaptation of Discrete Action Primitives for Robot Manipulation (FADAP)},
+  pdfauthor={Hyunwoo Jae, Jeongmoo Yoo}
+}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+We study whether a language model can improve a robot's next attempt by changing how far it moves. In Meta-World Shelf Place, Jev selects a subgoal and a discrete action primitive at each decision. After a failed attempt, a second model reads the failure record and revises the three translation distances available to Jev. Jev then restarts from the same seed. With up to four attempts per seed, fixed-distance Jev meets the simulator's success criterion on one of three seeds, while the GPT-6 Astra and GPT-6.1 Sol revision configurations each succeed on all three. When Astra controls both decisions, it succeeds on the first attempt on all three seeds. On the seed used for the cost comparison, cumulative estimated API costs are \$0.8202 for Astra alone, \$0.0501 for Jev plus Astra, and \$0.0206 for Jev plus Sol. In a separate Pick-and-Place pilot, Sol revision leaves the success count at two of three. On Shelf Place, Jev recovered from first-attempt failures with the same subgoals and primitives after Astra or Sol revised the three translation distances.
+\end{abstract}
+
+\section{Introduction}
+
+Reaching and grasping require different motion scales. Long steps can move a gripper across a scene in few decisions, while short steps help align it with an object. A fixed set of movement distances can lead to repeated corrections or consume a significant portion of the decision budget during the approach phase. A controller can also become stalled by repeatedly selecting the hold primitive, even when the robotic hand has not yet reached its target position. This prevents the robot from making meaningful progress toward the current subgoal while unnecessarily consuming the limited decision budget, potentially leading to task failure. Each problem can appear in a valid sequence of model responses, so documenting what the robot actually does matters when interpreting a failed attempt.
+
+EmbodiedJev represents manipulation tasks using a hierarchy of subgoal and motor choices. In its six-episode comparison on Meta-World 3.1.1, Jev and GPT-6 Astra each succeeded in five episodes at different estimated API costs. The comparison was conducted using two different random seeds for each of the three tasks: Reach, Push, and Pick-and-Place.~\cite{embodiedjev}.
+
+We build FADAP on top of EmbodiedJev, reusing its client and simulator worker. For the Shelf Place task, we define five subgoals and 21 discrete action primitives, along with a failure-driven retry mechanism that adapts the movement distances of the primitives. We investigate whether adaptive primitives improve task success rates compared to fixed-distance Jev under the same retry budget. Our evaluation also includes a same-seed comparison of API cost and elapsed time against an Astra-only controller, a pilot experiment with alternative fixed coarse movement distances, and an analysis of Jev's action selection across repeated identical inputs. Finally, we evaluate Sol-based primitive adaptation on a separate Pick-and-Place task.
+
+\section{Related Work}
+
+Meta-World provides simulation environments and task-specific success criteria for evaluating robot manipulation~\cite{metaworld}. Using this benchmark, EmbodiedJev evaluates two approaches to robot control: direct axis control and hierarchical decision-making~\cite{embodiedjev}.
+
+
+Prior work has explored different approaches to detecting potential failures and determining when intervention is necessary. Sentinel monitors consistency and progress to identify impending policy failures~\cite{sentinel}, while KnowNo uses uncertainty in a language-model planner to determine when to request help~\cite{knowno}. In contrast, our approach relies on the task outcome reported by the simulator at the end of each attempt to trigger primitive adaptation. The question for the second model is how to change the next attempt's numerical motion settings given the record of what happened.
+
+\section{Method}
+
+\subsection{Task Setup}
+
+A simulated arm with a parallel-jaw gripper must move a block from the tabletop toward a goal inside the shelf. The controller uses privileged simulator coordinates in world XYZ. Before each decision, local observation code packages hand position, finger-center position, block position, and goal position in millimeters. It also includes gripper opening, measured bilateral finger contact, geometric indicators for grasp alignment and shelf height, and a recent decision history containing the subgoals and action primitives selected in up to four previous decisions. The task geometry uses the block goal for placement and computes the corresponding hand target from the current hand-to-block offset.
+
+\subsection{Two-Stage Action Selection}
+
+The first Jev request supplies the current state, a question, and five predefined subgoals: Approach, Grasp, Lift, Insert, and Finish. Each subgoal represents a different stage of the manipulation task. Approach aligns the hand over the block and descends toward the grasp height. Grasp asks for closure at the aligned pose. Lift raises and aligns a grasped block for the shelf opening. Insert targets the goal at shelf height. Finish holds position. Each option has a text description, a hand target computed from current geometry, and an intended gripper setting. Jev receives the full list at each decision.
+
+The second Jev request uses the current state, the selected goal and its hand target, the current gripper command, a 5~mm axis tolerance, and three translation distances. In our experimental settings, the current hand and target positions are provided directly to Jev, which then selects one of 21 predefined action primitives. The primitive set consists of 18 translational actions, formed by combining six movement directions with three predefined movement distances, and three additional actions: opening the gripper, closing the gripper, and holding the current position. TypeSafe documents the Choice response as the top option, a probability for every option, and a confidence derived from the distribution~\cite{jevchoice,jevconfidence}. The controller executes the returned choice and logs the distribution and confidence. For a translation, it divides the signed distance over five simulator steps and converts the result to a normalized action. The actual displacement of the robotic hand may differ from the commanded displacement due to the underlying control and simulation dynamics. The controller reobserves the state after the chunk, or terminates sooner when the environment signals success.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-controller.png}
+  \caption{Jev controls both choices in each chunk. A failed attempt with retries remaining can trigger one revision of the three commanded distances, after which Jev starts a new attempt from the same seed.}
+  \label{fig:controller}
+\end{figure}
+
+\subsection{Step-Size Adaptation}
+
+Figure~\ref{fig:controller} shows the retry loop. When the run ends without success and another attempt is available, the controller prepares a structured failure record. It includes the task and failed-attempt status, the decision budget and usage, frequency counts over primitives, the sequence of selected subgoals summarized in consecutive runs, and the most recent twelve decisions with measured XYZ hand displacement. It also includes the last decision's state, the distances used on the failed attempt, the admissible range, and the distances and outcomes of preceding attempts.
+
+The reviser is asked for a short diagnosis and a JSON object with coarse, medium, and fine distances in millimeters. For this setup the values must be strictly ordered, with a lower bound of 0.5~mm and an upper bound of 50~mm. The controller records the failure diagnosis and updates the movement distances associated with the 18 translational primitives using the three revised values. The remaining three primitives (open, close, and hold) remain unchanged. During the next attempt, Jev selects from the updated set of 21 primitives, preserving the original action selection structure while adapting the movement distances. The subgoal definitions, descriptions, and target computation rules remain unchanged across all attempts. Target hand positions are recomputed at each decision based on the current state, while only the movement distances of the action primitives are adapted between attempts.
+
+\section{Experiments}
+
+\subsection{Experimental Design}
+
+To evaluate the retry mechanism on Shelf Place, we compare fixed-step Jev with three configurations in which GPT-6 Astra, GPT-6.1 Sol, or GPT-6 Luna revises the step sizes at high reasoning effort before each retry. All four configurations start with coarse, medium, and fine steps of 40, 10, and 2 mm and are evaluated on seeds 0–2. Each seed allows up to four attempts, each limited to 80 decisions or 400 environment steps. The Luna configuration also uses a modified subgoal prompt and additional shelf geometry inputs.
+
+In a single-attempt pilot on the same seeds, we compare the fixed-step baseline with a variant that uses a 25 mm coarse step. On Pick-and-Place, we compare fixed-step Jev with Jev using Sol for revision under the same seeds. Two Shelf Place pilots vary the action selector while retaining the baseline interface and step sizes. The first assigns both subgoal and primitive selection to Astra on seeds 0–2. The second compares Jev with Luna on seed 2 using two single-attempt runs per selector, with Luna accessed through the OpenAI Decisions API~\cite{openai_decisions}.
+
+\subsection{Evaluation Metrics}
+
+For each Shelf Place seed, we report the first attempt that brings the block within 7 cm of its goal, measured by 3D Euclidean distance under Meta-World’s success criterion. If all attempts fail, we record the seed as unsuccessful. We track hand travel, block lift, and bilateral finger contact at each physics step to identify where progress stalls. The motor prompt uses a separate 5 mm tolerance for hand-to-target alignment.
+
+We estimate per-seed API cost from the reported token counts for all selection and revision calls, including calls made during failed attempts. The estimated rates per million input/output tokens are \$0.042/\$0 for Jev, \$10/\$50 for Astra, \$2/\$10 for Sol, and \$0.10/\$0.50 for Luna as a reviser. The Luna Decisions pilot uses \$0.10 per million input tokens with free output~[8]. Elapsed time covers all attempts and waits through success or the retry limit, excluding video export. The time trace preserves measured API waits and spreads the remaining time in each attempt across its environment steps.
+
+\section{Results}
+
+\subsection{Task Performance}
+
+\begin{table}[t]
+  \centering
+  \caption{First Successful Attempt by Controller and Seed on Shelf Place.}
+  \label{tab:outcomes}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Controller & Seed 0 & Seed 1 & Seed 2 \\
+    \midrule
+    Jev only & F4 & F4 & 4 \\
+    Jev + Astra & 4 & 3 & 2 \\
+    Jev + Sol & 3 & 3 & 2 \\
+    Jev + Luna & F4 & 2 & F4 \\
+    Astra only & 1 & 1 & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+On Shelf Place, Jev with Astra or Sol revision succeeded on all three seeds within four attempts, compared with one of three for fixed-step Jev (Table I). All four Jev configurations failed on their first attempt. With Sol revision, Jev reached the goal on all three seeds by the third attempt. With Astra revision, it did so by the fourth. Fixed-step Jev succeeded only on seed 2, on its fourth attempt (Fig. 2). The Luna configuration succeeded on seed 1 alone and also differed in its subgoal prompt and shelf observations.
+
+A smaller fixed step was sufficient for first-attempt success on one seed. In the single-attempt pilot, Jev succeeded on seed 1 with a 25 mm coarse step and on none of the three seeds with a 40 mm coarse step (Table IV). On seed 1, peak block lift increased from 5.63 to 297.37 mm, and Jev completed the placement. On seed 2, the same change reduced peak lift from 16.19 mm to zero. Because this pilot allowed only one attempt per setting, it leaves open how a fixed 25 mm step would perform over four attempts. On the separate Pick-and-Place task, fixed-step Jev and Jev with Sol revision succeeded on the same two of three seeds.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-retry-outcomes-paper.pdf}
+  \caption{Shelf Place retries on seeds 0--2. (a) First successful attempt for each seed. F4 denotes four failed attempts. (b) Successes divided by seeds reaching that attempt. A dash means no seed reached it.}
+  \label{fig:retry-outcomes}
+\end{figure}
+
+\subsection{Cost and Latency}
+
+\begin{table}[t]
+  \centering
+  \caption{API usage, cost, and runtime on Shelf Place. Totals include all attempts through success or exhaustion of the retry budget.}
+  \label{tab:cost}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Controller & Sel. + Rev. & Cost (USD) & Seconds \\
+    \midrule
+    Jev only & 578 + 0 & 0.0320 & 38.1 \\
+    Jev + Astra & 212 + 1 & 0.0501 & 25.4 \\
+    Jev + Sol & 224 + 1 & 0.0206 & 30.6 \\
+    Jev + Luna & 640 + 3 & 0.0388 & 71.4 \\
+    Astra only & 62 + 0 & 0.8202 & 184.8 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+In seed 2, Astra alone succeeded on its first attempt in 184.8s, making 62 calls at an estimated cost of \$0.8202 (Table II). Jev + Astra and Jev + Sol each succeeded on the second attempt with one revision call. Including the failed attempt, Jev + Astra cost \$0.0501 and took 25.4 s, while Jev + Sol cost \$0.0206 and took 30.6 s. Fixed-step Jev succeeded on its fourth attempt, while Jev + Luna exhausted all four attempts.
+
+\begin{table}[t]
+  \centering
+  \caption{Selection latency in ms for Astra and Jev}
+  \label{tab:decision_latency}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Condition and choice & Calls & Median & P95 \\
+    \midrule
+    Astra only, subgoal & 31 & 2749.0 & 3489.8 \\
+    Astra only, primitive & 31 & 2779.2 & 4974.8 \\
+    Jev + Astra, subgoal & 621 & 48.3 & 85.0 \\
+    Jev + Astra, primitive & 621 & 52.0 & 86.6 \\
+    Jev + Sol, subgoal & 512 & 50.6 & 102.1 \\
+    Jev + Sol, primitive & 512 & 52.7 & 100.3 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Median latency per selection call was about 2.75 s for Astra on seed 2 and about 50 ms for Jev across seeds 0–2 in both revision configurations (Table III). The logs capture revision timing only as part of the interval between attempts, which also includes local processing and setup. These intervals averaged 14.87 s for Astra across six retries and 11.87 s for Sol across five.
+
+Figure 3 shows how these timing differences played out on seed 2. Astra alone made sustained progress in a single attempt, but API waits accounted for most of its elapsed time. Jev with Astra and Jev with Sol both reached the goal sooner than Astra alone, including the time spent on the failed first attempt
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-time.pdf}
+  \caption{Shelf Place seed 2. Solid lines show 3D block-to-goal distance. Dotted segments mark waits and resets. The horizontal line marks the 7~cm success threshold. Circles and crosses mark success and failure. Within-attempt times are reconstructed from measured API latencies and attempt durations.}
+  \label{fig:shelf-time}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Peak block lift (mm) with fixed step sizes, one attempt per seed. Only seed~1 at the 25~mm coarse step met the Shelf Place success criterion.}
+  \label{tab:coarse_pilot}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Step sizes (mm) & Seed 0 & Seed 1 & Seed 2 \\
+    \midrule
+    40 / 10 / 2 & 0.00 & 5.63 & 16.19 \\
+    25 / 10 / 2 & 0.67 & 297.37 & 0.00 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Action Selection Analysis}
+
+In 10 of 11 failed fixed-step attempts, Jev never selected the \emph{insert} subgoal. Of the 195 \emph{hold} commands across those 11 attempts, 100 occurred while the hand was more than 5~mm from its target along at least one axis. Figure~\ref{fig:shelf-luna} illustrates two failures in the Luna revision configuration: the gripper stalled before grasping the block in one attempt and briefly lifted it before losing contact in another.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-luna.pdf}
+  \caption{Gripper and block trajectories in two failed Jev + Luna attempts. Positions are in centimeters relative to the block's starting position. Circles mark final positions.}
+  \label{fig:shelf-luna}
+\end{figure}
+
+A sequence of holds also occurred during the successful Luna-revised attempt on seed~1 (Fig.~\ref{fig:hold-exit}). Jev selected \emph{hold} six times before choosing a 20~mm descent at decision~28. The descent had been available throughout the attempt. Between the final hold and the first descent, the recent action history stayed the same and the recorded vertical grasp error changed from 44.09 to 44.08~mm. After three descents, Jev closed the gripper and proceeded to lift the block.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-hold-exit.pdf}
+  \caption{Transition from hold to descent on seed~1. The upper panel shows Jev's primitive probabilities during approach. Filled markers indicate selected primitives, shading marks the six holds, and the dashed line marks the first 20~mm descent. The lower panel shows vertical grasp error before each action.}
+  \label{fig:hold-exit}
+\end{figure}
+
+Across the four Shelf Place configurations, we grouped archived Jev responses with identical logged states, instructions, ordered options, and model versions. The selected subgoal stayed the same in all 81 repeated subgoal-input groups, while the selected primitive changed in 15 of 52 repeated motor-input groups (Fig.~\ref{fig:choice-repeats}). Because the logged input also changed slightly at decision~28, the seed~1 trace leaves open whether the switch to descent reflected sensitivity to the state change, variation across calls, or both.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{shelf-choice-repeats.pdf}
+  \caption{Jev responses to repeated inputs. Each bar counts groups with at least two responses to the same logged request at the same decision stage and model version.}
+  \label{fig:choice-repeats}
+\end{figure}
+
+In a separate pilot on seed~2, neither Jev nor Luna Decisions completed the task in two single-attempt runs per selector (Table~\ref{tab:selector_pilot}). In both Luna runs, the final 47 decisions paired the \emph{grasp} subgoal with the \emph{close} primitive without advancing to \emph{lift}.
+
+\begin{table}[t]
+  \centering
+  \caption{Action selectors on Shelf Place seed~2 at 40/10/2~mm. Time and estimated API cost are means over two single-attempt runs per selector.}
+  \label{tab:selector_pilot}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    Selector & Success & Time (s) & Cost (USD) \\
+    \midrule
+    Jev & 0/2 & 9.98 & 0.00883 \\
+    Luna Decisions & 0/2 & 25.73 & 0.01331 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{Discussion}
+
+The Shelf Place results suggest that the choice of step size matters even when it is fixed before an attempt. On seed~1, Jev exhausted all four attempts with a 40~mm coarse step but reached the goal on its first attempt with a 25~mm coarse step. This leaves open how much of the gain with Astra and Sol came from selecting distances based on the preceding failure. On Pick-and-Place, Sol revision yielded no additional successful seeds.
+
+The hold-to-descent transition illustrates how step-size revision interacts with action selection. The reviser sets the distances available on the next attempt, while Jev determines when to use them.
+
+\subsection{Scope and Future Work}
+
+The Shelf Place experiments compare retry strategies on three seeds. The single-attempt coarse-step pilot motivates a follow-up comparison: a step size selected after one failure can also serve as a fixed setting on a new seed. Evaluating both strategies on fresh seeds with the same retry budget, prompt, and observations would help distinguish step sizes that work across scenes from those that benefit a particular retry. Repeated runs would capture variation in Jev's primitive choices. Extending the seed~2 timing analysis to these runs would show how the cost of revision varies with the number of attempts.
+
+The action traces suggest a more targeted use of failure feedback. Observed failures included stalls before grasp and loss of contact during lifting. Grouping failed attempts by the stage at which progress stopped would help identify when revising the step sizes allows Jev to advance beyond that stage on the next attempt.
+
+\section{Conclusion}
+
+With Astra or Sol revising step sizes between attempts, Jev completed all three Shelf Place seeds within four attempts, compared with one of three at the original fixed step sizes. Both configurations reached the goal at lower cumulative API cost than direct Astra control. These results support step-size revision as a way to recover from failed attempts on Shelf Place. Its advantage over a well-chosen fixed setting remains to be established.
+
+\begin{thebibliography}{5}
+
+\bibitem{embodiedjev}
+FBddcz. \emph{EmbodiedJev.} Meta-World hierarchy benchmark results, 2026. [Online]. Available: \url{https://github.com/FBddcz/embodied-jev/blob/f08de2e4e20d6cd69fea9c57ac1062c3ef510f1e/docs/BENCHMARK_EXPERIMENTS.md}
+
+\bibitem{metaworld}
+Tianhe Yu et al. Meta-World: A Benchmark and Evaluation for Multi-Task and Meta Reinforcement Learning. \emph{Proceedings of the Conference on Robot Learning}, PMLR 100, 2020.
+
+\bibitem{sentinel}
+Christopher Agia, Rohan Sinha, Jingyun Yang, Zi-ang Cao, Rika Antonova, Marco Pavone, and Jeannette Bohg. Unpacking Failure Modes of Generative Policies: Runtime Monitoring of Consistency and Progress. \emph{Conference on Robot Learning}, 2024.
+
+\bibitem{knowno}
+Allen Z. Ren et al. Robots That Ask For Help: Uncertainty Alignment for Large Language Model Planners. \emph{Proceedings of the Conference on Robot Learning}, PMLR 229, 2023.
+
+\bibitem{jevchoice}
+TypeSafe AI. ``Choice.'' TypeSafe Documentation. Accessed: Dec. 9, 2026. [Online]. Available: \url{https://docs.typesafe.ai/primitives/choice}
+
+\bibitem{jevconfidence}
+TypeSafe AI. ``Confidence.'' TypeSafe Documentation. Accessed: Dec. 9, 2026. [Online]. Available: \url{https://docs.typesafe.ai/confidence}
+
+\bibitem{jevconsistency}
+TypeSafe AI. ``Self-consistency: choices.'' TypeSafe Documentation. Accessed: Dec. 9, 2026. [Online]. Available: \url{https://docs.typesafe.ai/cookbooks/consistency_choice_cookbook}
+
+\bibitem{openai_decisions}
+OpenAI. ``Decisions.'' OpenAI API documentation. Accessed: Dec. 10, 2026. [Online]. Available: \url{https://developers.openai.com/api/docs/guides/decisions}
+
+\end{thebibliography}
+\end{document}

@@ -36,7 +36,7 @@ echo "[1/3] .venv"
 [ -x .venv/bin/python ] || "$PY" -m venv .venv
 .venv/bin/python -m pip install -q --upgrade pip
 .venv/bin/python -m pip install -q -c requirements/main.lock.txt \
-    -e './embodied-jev[test,video]' -e './adaptive-steps[test,video]'
+    -e './embodied-jev[test,video]' -e './adaptive-steps[test,video]' 'openai==3.63.0'
 
 echo "[2/3] .venv-metaworld"
 [ -x .venv-metaworld/bin/python ] || "$PY" -m venv .venv-metaworld

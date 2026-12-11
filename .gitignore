@@ -9,3 +9,9 @@ runs_batch/
 runs_repo/
 .pytest_cache/
 *.pyc
+
+# Local credentials and experiment archive
+.env
+.env.*
+!.env.example
+fadap-archived-runs.tar.gz

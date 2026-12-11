@@ -258,9 +258,11 @@ def failure_record(args, episode, rows, sizes, limits, previous):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--task", choices=["shelf-place-v3", "drawer-open-v3"], required=True)
+    parser.add_argument("--task", choices=["shelf-place-v3", "drawer-open-v3", "pick-place-v3"], required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--subgoals", choices=["on", "off"], default="on")
+    parser.add_argument("--shelf-observation", choices=["original", "geometry"], default="original",
+                        help="Geometry reproduces the FADAP Luna variant with the same five subgoals")
     parser.add_argument("--option-conditions", choices=["on", "off"], default="on",
                         help='off: primitive descriptions name the motion only, without the "Use when ..." sentence')
     parser.add_argument("--axis-errors", choices=["on", "off"], default="on",
@@ -273,6 +275,8 @@ def main(argv=None):
     parser.add_argument("--worker-python", type=Path, default=ROOT / ".venv-metaworld" / "bin" / "python")
     parser.add_argument("--video", action="store_true")
     args = parser.parse_args(argv)
+    if args.shelf_observation == "geometry" and (args.task != "shelf-place-v3" or args.subgoals != "on"):
+        parser.error("Geometry observations require shelf-place-v3 and --subgoals on")
     if args.output.exists():
         parser.error("Output already exists; choose a new directory")
     max_step = METRES_PER_UNIT * args.action_repeat * 1000          # largest distance one primitive can command
@@ -288,7 +292,7 @@ def main(argv=None):
     if reviser and not reviser.api_key:
         parser.error("Set ASTRA_API_KEY for the reviser")
 
-    metaworld_subgoals.install()
+    metaworld_subgoals.install(shelf_geometry=args.shelf_observation == "geometry")
     from embodied_jev.evaluation_meter import make_policy, token_summary
     policy = make_policy("jev")
     args.output.mkdir(parents=True)
@@ -350,7 +354,8 @@ def main(argv=None):
     (args.output / "settings.json").write_text(json.dumps(
         {"env": "embodied", "controller": "21 primitives on Meta-World (tools/metaworld_primitives.py)",
          "task": f"Meta-World {args.task}", "seed": args.seed, "cameras": "none (simulator coordinates)",
-         "subgoal_layer": args.subgoals, "option_conditions": args.option_conditions, "axis_errors": args.axis_errors, "selector": "jev", "selector_model": f"{policy.model} · 21 primitives"
+         "subgoal_layer": args.subgoals, "option_conditions": args.option_conditions, "axis_errors": args.axis_errors,
+         "shelf_observation": args.shelf_observation, "selector": "jev", "selector_model": f"{policy.model} · 21 primitives"
          + (" + subgoals" if args.subgoals == "on" else ""), "selector_reasoning_effort": "",
          "reviser": args.reviser, "reviser_model": reviser.model if reviser else "none (plain retries)",
          "reviser_reasoning_effort": reviser.reasoning_effort if reviser else "",

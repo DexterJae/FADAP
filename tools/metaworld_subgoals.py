@@ -136,7 +136,7 @@ def _shelf(h, observation, initial, history):
 BUILDERS = {"drawer-open-v3": _drawer, "shelf-place-v3": _shelf}
 
 
-def install():
+def install(*, shelf_geometry=False):
     from pathlib import Path
     from embodied_jev import benchmark_hierarchy as hierarchy, evaluation
     original, original_question = hierarchy.prepare, hierarchy.QUESTION
@@ -144,6 +144,16 @@ def install():
 
     def prepare(observation, initial_observation, history):
         task = observation["task"]
+        if shelf_geometry and task == "shelf-place-v3":
+            hierarchy.QUESTION = (
+                "Choose the next immediate subgoal for placing the object on the shelf, using the "
+                "current geometry, contact measurements and option descriptions. The goal is for "
+                "the object. Enter the shelf along positive Y. All listed options are available."
+            )
+            state, choices = _shelf(hierarchy, observation, initial_observation, history)
+            state.update(observation["shelf_geometry"])
+            state["version"] = "metaworld-shelf-geometry-v1"
+            return state, choices
         # evaluate reads hierarchy.QUESTION right after prepare(), so it is set per task here.
         hierarchy.QUESTION = QUESTIONS.get(task, original_question)
         if task in BUILDERS:
@@ -153,7 +163,8 @@ def install():
     hierarchy.prepare = prepare
 
     # The repository's worker crashes on drawer-open's contact query; see tools/metaworld_worker.py.
-    worker_script = Path(__file__).resolve().with_name("metaworld_worker.py")
+    worker_name = "metaworld_shelf_geometry_worker.py" if shelf_geometry else "metaworld_worker.py"
+    worker_script = Path(__file__).resolve().with_name(worker_name)
 
     class Worker(evaluation.Worker):
         def __init__(self, python, log, *, script=None):
