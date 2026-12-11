@@ -3,10 +3,10 @@
 Closed loop for robot manipulation with two models:
 
 - **Jev** (TypeSafe) picks one of 21 motion primitives at every step from the task, the camera images and the robot state.
-- **Astra** (a vision-language model) is called only after a failed attempt. It reads the failure record and sets new step sizes (in mm) for the primitives. The task is then retried.
+- A **reviser agent** (any vision-language model behind an OpenAI-compatible chat API) is called only after a failed attempt. It reads the failure record and sets new step sizes (in mm) for the primitives. The task is then retried.
 
 The 21 primitives and the step-by-step loop follow the "step-by-step XYZ" mode of
-[embodied-jev](https://github.com/FBddcz/embodied-jev): move ±X/±Y/±Z by a coarse, medium or fine step (18 moves), open gripper, close gripper, hold. There the step sizes are fixed at 40/10/2 mm; here they are the parameter Astra revises.
+[embodied-jev](https://github.com/FBddcz/embodied-jev): move ±X/±Y/±Z by a coarse, medium or fine step (18 moves), open gripper, close gripper, hold. There the step sizes are fixed at 40/10/2 mm; here they are the parameter the reviser agent sets.
 
 ## Status
 
@@ -28,9 +28,9 @@ Keys are read from the environment and never written to logs:
 | --- | --- | --- |
 | `TYPESAFE_API_KEY` | Jev | none (required) |
 | `TYPESAFE_MODEL` | Jev model name | `jev-latest` |
-| `ASTRA_API_KEY` | Astra | none (required) |
+| `ASTRA_API_KEY` | reviser agent | none (required) |
 | `ASTRA_API_BASE` | OpenAI-compatible base URL | `https://api.openai.com/v1` |
-| `ASTRA_MODEL` | Astra model name | `gpt-6-astra` |
+| `ASTRA_MODEL` | reviser model name (any model the API serves) | `gpt-6-astra` |
 | `ASTRA_REASONING_EFFORT` | reasoning effort sent to the reviser model, e.g. `high` | unset (not sent) |
 
 ## Run
@@ -47,7 +47,7 @@ Real run (API charges apply):
 python -m adaptive_steps.run --task transfer --seed 7 --cameras both --max-attempts 4 --max-steps 80 --output runs/transfer-seed7
 ```
 
-Baseline with fixed step sizes and no Astra: add `--reviser none`.
+Baseline with fixed step sizes and no reviser agent: add `--reviser none`.
 
 Let a chat model pick the primitive instead of Jev (same state, options and images): add
 `--selector chat`. It reads `SELECTOR_MODEL` (default `gpt-6.1-sol`) and
@@ -84,9 +84,9 @@ The viewer listens on 127.0.0.1. From another computer run
 | `unsafe_contact` | the arm touched the table or an obstacle while executing |
 | `selector_error` | Jev was unreachable or chose an option that was not offered |
 
-The outer loop stops on success, after `--max-attempts`, when Astra's answer breaks the
+The outer loop stops on success, after `--max-attempts`, when the reviser's answer breaks the
 constraints (`0.5 <= fine < medium < coarse <= 60` mm; values are rejected, never clipped),
-or when Astra returns the step sizes that just failed.
+or when the reviser returns the step sizes that just failed.
 
 ## Layout
 
@@ -94,7 +94,7 @@ or when Astra returns the step sizes that just failed.
 | --- | --- |
 | `primitives.py` | `StepSizes`, the 21 primitives, the option menu |
 | `selector.py` | `JevSelector` (System One Choice question, images as assets), `ChatSelector`, `ScriptedSelector` |
-| `reviser.py` | `AstraReviser` (chat completions with images), `RuleReviser` |
+| `reviser.py` | `AstraReviser` (the reviser agent: chat completions with images, any OpenAI-compatible model), `RuleReviser` |
 | `env.py` | `EmbodiedJevEnv` (MuJoCo Panda), `ToyEnv` (offline tests only) |
 | `loop.py` | `run_attempt` (inner loop), `run_closed_loop` (outer loop), logging |
 | `run.py` | command line |

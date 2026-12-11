@@ -1,11 +1,16 @@
-# FADAP: closed-loop manipulation with Jev and Astra
+# FADAP: closed-loop manipulation with a step selector and a reviser agent
+
+Two models share the work. A fast **selector** (Jev by default) picks one motion primitive at every step.
+A **reviser agent** is called only after a failed attempt: it reads the failure record and sets new step
+sizes for the next attempt. The reviser is not tied to one model. Any model behind an OpenAI-compatible
+chat API can be used (see [Models](#models)); the reported experiments used `gpt-6.1-sol`.
 
 Everything needed to run the experiments is in this repository: the pipeline code, the simulator it
 builds on, the pinned package versions and a setup script.
 
 | Folder | Content |
 | --- | --- |
-| `adaptive-steps/` | The closed loop on the MuJoCo Panda tasks (Jev picks one of 21 primitives per step, Astra revises the step sizes after a failed attempt), its tests and the result viewer. Details: `adaptive-steps/README.md` |
+| `adaptive-steps/` | The closed loop on the MuJoCo Panda tasks (the selector picks one of 21 primitives per step, the reviser agent sets new step sizes after a failed attempt), its tests and the result viewer. Details: `adaptive-steps/README.md` |
 | `tools/` | Experiment scripts: hierarchical closed loop, Meta-World closed loops, input ablation, converters for the viewer, task manifests |
 | `embodied-jev/` | The simulator and Jev client the pipeline builds on (unmodified copy, see `embodied-jev/VENDORED.md`) |
 | `requirements/` | Exact package versions of the two environments the experiments ran with |
@@ -28,7 +33,7 @@ Then put the two API keys into `.secrets/keys.sh` (created by `setup.sh`, ignore
 
 ```bash
 export TYPESAFE_API_KEY=...   # Jev
-export ASTRA_API_KEY=...      # OpenAI-compatible key for Astra and the chat reviser
+export ASTRA_API_KEY=...      # key of the reviser agent's API (any OpenAI-compatible service)
 ```
 
 Check the install. This makes no API call:
@@ -50,7 +55,7 @@ source env.sh          # activates .venv, loads the keys, moves into the reposit
 Each command below calls the paid APIs. `--output` must be a folder that does not exist yet.
 
 ```bash
-# 21 primitives on the MuJoCo Panda scene; Astra revises the three step sizes
+# 21 primitives on the MuJoCo Panda scene; the reviser agent sets the three step sizes
 python -m adaptive_steps.run --task transfer --seed 7 --cameras both --max-attempts 4 --max-steps 80 --output runs/transfer-s7
 
 # Hierarchical controller of embodied-jev; a chat model revises the step limits
@@ -76,8 +81,8 @@ Every script explains its options at the top of the file and with `--help`.
 
 - At every step **Jev** picks one of 21 primitives: move the hand along ±X, ±Y or ±Z by the coarse,
   medium or fine step (18 moves), open the fingers, close the fingers, or hold.
-- When an attempt fails, the failure record goes to the **reviser** (`gpt-6.1-sol`, reasoning effort
-  `high`). It returns three new step sizes in millimetres (start: 40 / 10 / 2) and the task is tried
+- When an attempt fails, the failure record goes to the **reviser agent** (default `gpt-6.1-sol`, reasoning
+  effort `high`; set `REVISER_MODEL` for another model). It returns three new step sizes in millimetres (start: 40 / 10 / 2) and the task is tried
   again, up to `--max-attempts` times. The reviser cannot change the 21 options, Jev or the budgets.
 - `--reviser none` is the baseline: Jev alone, failed attempts repeated with the same step sizes.
 
@@ -110,13 +115,17 @@ python -m adaptive_steps.viewer --runs runs --port 8765     # then open http://l
 
 ## Models
 
+The reviser agent and the optional chat selector are chosen with environment variables, so another model or
+another provider needs no code change: set the model name, and `ASTRA_API_BASE` if the service is not OpenAI.
+The `ASTRA_` prefix in some variable names is only a name; it does not restrict which model is called.
+
 | Variable | Used by | Default |
 | --- | --- | --- |
 | `TYPESAFE_MODEL` | Jev | `jev-latest` |
-| `ASTRA_MODEL`, `ASTRA_REASONING_EFFORT` | reviser in `adaptive_steps.run` | `gpt-6-astra`, effort not sent |
+| `ASTRA_MODEL`, `ASTRA_REASONING_EFFORT` | reviser agent in `adaptive_steps.run` | `gpt-6-astra`, effort not sent |
 | `SELECTOR_MODEL`, `SELECTOR_REASONING_EFFORT` | `adaptive_steps.run --selector chat` | `gpt-6.1-sol`, effort not sent |
-| `REVISER_MODEL`, `REVISER_REASONING_EFFORT` | reviser in the `tools/` closed loops | `gpt-6.1-sol`, `high` |
-| `ASTRA_API_BASE` | all chat-model calls | `https://api.openai.com/v1` |
+| `REVISER_MODEL`, `REVISER_REASONING_EFFORT` | reviser agent in the `tools/` closed loops | `gpt-6.1-sol`, `high` |
+| `ASTRA_API_KEY`, `ASTRA_API_BASE` | key and base URL for all reviser and chat-selector calls | none (required), `https://api.openai.com/v1` |
 
 ## Not in the repository
 

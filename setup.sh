@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup. Builds the two Python environments of the pipeline inside this folder:
-#   .venv            adaptive-steps + embodied-jev (MuJoCo Panda tasks, Jev and Astra calls)
+#   .venv            adaptive-steps + embodied-jev (MuJoCo Panda tasks, selector and reviser calls)
 #   .venv-metaworld  Meta-World simulator worker
 # Package versions are the ones the original experiments ran with (requirements/*.lock.txt).
 #
