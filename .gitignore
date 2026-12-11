@@ -1,0 +1,11 @@
+.secrets/
+.venv/
+.venv-metaworld/
+__pycache__/
+*.egg-info/
+# Run artefacts (logs, images, videos)
+runs/
+runs_batch/
+runs_repo/
+.pytest_cache/
+*.pyc
